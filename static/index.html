@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kahani · Sentiment</title>
+<style>
+  :root { --bg:#f7f6f3; --card:#fff; --ink:#1d1d1f; --mute:#6b6b70; --line:#e6e4df;
+          --pos:#1f8a5b; --neg:#c2410c; --neu:#71717a; --mix:#7c5cbf; --accent:#1d4ed8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:20px 28px; border-bottom:1px solid var(--line); background:var(--card); }
+  header h1 { margin:0; font-size:20px; } header p { margin:2px 0 0; color:var(--mute); }
+  main { max-width:1180px; margin:0 auto; padding:24px 28px; display:grid; gap:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; }
+  label { font-size:13px; color:var(--mute); display:block; margin-bottom:4px; }
+  input, select, textarea { width:100%; font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  textarea { min-height:170px; font-size:14px; }
+  .row { display:grid; grid-template-columns:2fr 3fr 1fr; gap:12px; margin-bottom:12px; }
+  button { font:inherit; padding:9px 16px; border-radius:6px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--accent); }
+  button:disabled { opacity:.5; cursor:wait; }
+  .actions { display:flex; gap:10px; margin-top:12px; align-items:center; }
+  .kpis { display:grid; grid-template-columns:repeat(6,1fr); gap:12px; }
+  .kpi .v { font-size:24px; font-weight:600; } .kpi .l { font-size:12px; color:var(--mute); }
+  .bar { display:flex; height:10px; border-radius:5px; overflow:hidden; margin-top:14px; background:var(--line); }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+  h2 { font-size:15px; margin:0 0 10px; }
+  ul.plain { list-style:none; padding:0; margin:0; } ul.plain li { padding:5px 0; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:12px; color:var(--mute); font-weight:500; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; color:#fff; }
+  .positive{background:var(--pos)} .negative{background:var(--neg)} .neutral{background:var(--neu)} .mixed{background:var(--mix)}
+  .tag { display:inline-block; font-size:11px; border:1px solid var(--line); border-radius:4px; padding:0 5px; margin:1px 2px 1px 0; color:var(--mute); }
+  .muted { color:var(--mute); font-size:13px; } .err { color:var(--neg); font-size:13px; }
+  #out { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Kahani · Sentiment analysis</h1>
+  <p>Paste brand mentions (one per line). English, Hinglish, Hindi and other Indian languages all work.</p>
+</header>
+<main>
+  <section class="card">
+    <div class="row">
+      <div><label for="brand">Brand</label><input id="brand" value="Chaiwala Co."></div>
+      <div><label for="ctx">Context (optional)</label><input id="ctx" value="Instant masala chai premix sold online; competitors: Brand X"></div>
+      <div><label for="prov">Model</label>
+        <select id="prov"><option value="claude">Claude</option><option value="gemini">Gemini</option>
+          <option value="ensemble">Claude + Gemini</option><option value="mock">Offline demo</option></select></div>
+    </div>
+    <label for="txt">Mentions</label>
+    <textarea id="txt"></textarea>
+    <div class="actions">
+      <button id="go">Analyse</button>
+      <button class="ghost" id="sample">Load sample comments</button>
+      <span id="status" class="muted"></span>
+    </div>
+  </section>
+
+  <div id="out">
+    <section class="card">
+      <div class="kpis" id="kpis"></div>
+      <div class="bar" id="bar"></div>
+      <div id="errs"></div>
+    </section>
+    <div class="two" style="margin-top:20px">
+      <section class="card"><h2>Most praised</h2><ul class="plain" id="praised"></ul></section>
+      <section class="card"><h2>Top complaints</h2><ul class="plain" id="complaints"></ul></section>
+    </div>
+    <section class="card" style="margin-top:20px">
+      <h2>Mentions</h2>
+      <table><thead><tr><th>Mention</th><th>Sentiment</th><th>Aspects</th><th>Signals</th></tr></thead><tbody id="rows"></tbody></table>
+    </section>
+  </div>
+</main>
+<script>
+const SAMPLE = `Bhai ye masala chai premix ekdum mast hai 🔥 office mein sabko pasand aaya
+Taste accha hai par price bahut zyada hai yaar. 250 rs for 10 sachets? Mehenga hai
+Wah kya quality hai 👏 packet kholte hi powder bikhar gaya. Ekdum premium 😂
+Ordered 2 weeks ago still not delivered. Customer care number band hai. Refund chahiye!!
+इस चाय का स्वाद बिलकुल घर जैसा है। बहुत बढ़िया ❤️
+Romba nalla irukku! Ginger flavour semma 👌
+Creator ka editing bahut accha hai bro 👍
+Switched from Brand X to Chaiwala Co. — paisa vasool. Will order again next month
+Sugar bahut zyada hai. Diabetic logon ke liye bilkul theek nahi
+Fake product mila Amazon se. Seal tooti hui thi 😡 dhoka hai ye`;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+$("sample").onclick = () => { $("txt").value = SAMPLE; };
+
+$("go").onclick = async () => {
+  const lines = $("txt").value.split("\n").map(s => s.trim()).filter(Boolean);
+  if (!lines.length) { $("status").textContent = "Add at least one mention."; return; }
+  $("go").disabled = true; $("status").textContent = `Analysing ${lines.length} mentions…`;
+  try {
+    const r = await fetch("/v1/sentiment/analyze", { method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({ brand:$("brand").value, brand_context:$("ctx").value || null, provider:$("prov").value,
+        mentions: lines.map((t,i) => ({ id:String(i+1), text:t })) }) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    render(data); $("status").textContent = "";
+  } catch (e) { $("status").textContent = "Failed: " + e.message; }
+  $("go").disabled = false;
+};
+
+function render(d) {
+  const s = d.summary; $("out").style.display = "block";
+  const k = [["Net sentiment", (s.net_sentiment>0?"+":"") + s.net_sentiment.toFixed(2)], ["Positive", s.positive], ["Negative", s.negative],
+             ["Mixed / neutral", s.mixed + s.neutral], ["Sarcastic", s.sarcastic], ["Needs attention", s.needs_attention]];
+  $("kpis").innerHTML = k.map(([l,v]) => `<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${l}</div></div>`).join("");
+  const n = s.about_brand || 1;
+  $("bar").innerHTML = ["positive","mixed","neutral","negative"].map(p => `<div class="${p}" style="width:${100*s[p]/n}%" title="${p}: ${s[p]}"></div>`).join("");
+  $("errs").innerHTML = (d.errors||[]).map(e => `<div class="err">${esc(e)}</div>`).join("") +
+    `<div class="muted" style="margin-top:8px">${s.about_brand} of ${s.total} mentions are about the brand · languages: ${esc(Object.entries(s.languages).map(([a,b])=>a+" "+b).join(", "))} · model: ${esc(d.provider)}</div>`;
+  const li = (arr, key) => arr.length ? arr.map(a => `<li><span>${esc(a.aspect)} <span class="tag">${esc(a.category)}</span></span><b>${a[key]}</b></li>`).join("") : `<li class="muted">None yet</li>`;
+  $("praised").innerHTML = li(s.top_praised, "positive");
+  $("complaints").innerHTML = li(s.top_complaints, "negative");
+  $("rows").innerHTML = d.mentions.map(m => `<tr>
+    <td>${esc(m.text)}<div class="muted">${esc(m.english_gist)}</div></td>
+    <td><span class="pill ${m.polarity}">${m.polarity}</span><div class="muted">${m.score>0?"+":""}${m.score.toFixed(2)} · ${esc(m.language)}</div></td>
+    <td>${m.aspects.map(a => `<span class="tag" title="${esc(a.evidence)}">${esc(a.aspect)} ${a.polarity==="positive"?"▲":a.polarity==="negative"?"▼":"•"}</span>`).join("")}</td>
+    <td>${m.emotions.map(e=>`<span class="tag">${esc(e)}</span>`).join("")}${m.is_sarcastic?'<span class="tag">sarcasm</span>':""}${m.needs_attention?'<span class="tag" style="color:var(--neg)">⚠ attention</span>':""}${m.about_brand?"":'<span class="tag">off-topic</span>'}${m.agreement===false?'<span class="tag">models disagree</span>':""}</td>
+  </tr>`).join("");
+}
+</script>
+</body>
+</html>
