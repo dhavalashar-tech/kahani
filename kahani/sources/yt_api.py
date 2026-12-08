@@ -133,3 +133,16 @@ def fetch_comments(
         if not page_token:
             break
     return out[:max_comments]
+
+
+def search_videos(query: str, api_key: str, max_videos: int = 5, region: str = "IN",
+                  session: requests.Session | None = None) -> list[dict]:
+    """Find recent-ish relevant videos that mention the query. search.list costs 100 quota units."""
+    session = session or requests.Session()
+    data = _get(session, "search", {
+        "part": "snippet", "q": query, "type": "video", "maxResults": min(max_videos, 50),
+        "regionCode": region, "order": "relevance", "key": api_key,
+    })
+    return [{"id": it["id"]["videoId"], "title": it["snippet"].get("title", ""),
+             "channel": it["snippet"].get("channelTitle", "")}
+            for it in data.get("items", []) if it.get("id", {}).get("videoId")]

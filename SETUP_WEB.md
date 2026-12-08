@@ -20,7 +20,20 @@ You can reuse the Google Cloud project and YouTube key you made for Audience Voi
 1. Open console.anthropic.com and go to *Settings > API keys*.
 2. Click **Create key**. You can reuse the Audience Voice key, but a separate key lets you see each product's cost on its own.
 
-## 4. Streamlit Community Cloud
+## 4. Other platforms (optional, add any time)
+
+Each key turns on more platforms. Without it, that platform is skipped and everything else still works.
+
+| Key | Turns on | Where to get it | Cost |
+|---|---|---|---|
+| `YOUTUBE_API_KEY` | YouTube search and video links | step 1 | free (10,000 units a day) |
+| *(none)* | News headlines | Google News, nothing to set up | free |
+| `X_BEARER_TOKEN` | X / Twitter search (last 7 days) and replies to a post | developer.x.com > Developer Console: add credits, create an app, copy the **Bearer Token** | about $0.005 per post read |
+| `APIFY_TOKEN` | Instagram, Facebook, Amazon, Flipkart, Google Maps reviews, Reddit, and any other site through "Advanced" | console.apify.com > Settings > API & Integrations > Personal API token | about $2 per 1,000 comments; free plan includes $5 a month |
+
+Apify reads public pages, so it can break when a platform changes its site, and some platforms' terms limit commercial use of scraped data. Each run is capped at $2 (`KAHANI_APIFY_MAX_USD`).
+
+## 5. Streamlit Community Cloud
 
 1. Open share.streamlit.io and sign in with GitHub.
 2. Click **Create app**, then choose the repo `kahani-sentiment`, the branch `main` and the file `app.py`.
@@ -30,8 +43,12 @@ You can reuse the Google Cloud project and YouTube key you made for Audience Voi
 ANTHROPIC_API_KEY = "..."
 GEMINI_API_KEY = "..."
 YOUTUBE_API_KEY = "..."
+X_BEARER_TOKEN = "..."
+APIFY_TOKEN = "..."
 APP_PASSWORD = "choose-a-password"
 ```
+
+Leave out any key you don't have yet.
 
 4. Click **Deploy**. Share the link and the password only with people who should spend your credits.
 

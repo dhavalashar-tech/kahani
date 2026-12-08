@@ -10,3 +10,4 @@ streamlit>=1.40
 requests>=2.31
 python-dotenv>=1.0
 pandas>=2.0
+apify-client>=3.6

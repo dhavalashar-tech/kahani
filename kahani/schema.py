@@ -125,6 +125,7 @@ class ScoredMention(MentionSentiment):
     text: str
     source: Optional[str] = None
     author: Optional[str] = None
+    url: Optional[str] = None
     agreement: Optional[bool] = Field(
         None, description="Ensemble only: did Claude and Gemini agree on polarity"
     )

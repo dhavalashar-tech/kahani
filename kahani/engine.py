@@ -93,13 +93,13 @@ def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
             else:
                 continue
             scored.append(ScoredMention(**r.model_dump(), provider=used, text=m.text,
-                                        source=m.source, author=m.author, agreement=agree))
+                                        source=m.source, author=m.author, url=m.url, agreement=agree))
     else:
         results, errors = _run_provider(provider, req.brand, req.brand_context, payload)
         for mid, m in by_id.items():
             if mid in results:
                 scored.append(ScoredMention(**results[mid].model_dump(), provider=provider,
-                                            text=m.text, source=m.source, author=m.author))
+                                            text=m.text, source=m.source, author=m.author, url=m.url))
 
     return AnalyzeResponse(
         brand=req.brand,

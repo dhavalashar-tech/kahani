@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import hmac
 import io
+import json
 import os
 from pathlib import Path
 
@@ -36,13 +37,13 @@ def secret(name: str) -> str:
 
 
 # Make the SDKs see keys whether they came from Streamlit secrets or the environment.
-for _k in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
+for _k in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "YOUTUBE_API_KEY", "X_BEARER_TOKEN", "APIFY_TOKEN"):
     if secret(_k):
         os.environ[_k] = secret(_k)
 
 from kahani.engine import analyze  # noqa: E402  (after keys are in the environment)
 from kahani.schema import AnalyzeRequest, AnalyzeResponse, Mention  # noqa: E402
-from kahani.youtube import YouTubeError, extract_video_id, fetch_comments, fetch_video_info  # noqa: E402
+from kahani.sources import SEARCH_PLATFORMS, apify, dedupe, fetch_links, search_brand  # noqa: E402
 
 MODELS = {
     "Claude": "claude",
@@ -67,11 +68,21 @@ def password_ok() -> bool:
     return False
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def get_youtube(video_id: str, max_comments: int, order: str, yt_key: str):
-    video = fetch_video_info(video_id, yt_key)
-    comments = fetch_comments(video_id, yt_key, max_comments=max_comments, order=order)
-    return video, [c.to_dict() for c in comments]
+@st.cache_data(ttl=1800, show_spinner=False)
+def get_search(brand: str, platforms: tuple[str, ...], per: int):
+    r = search_brand(brand, list(platforms), per)
+    return [m.model_dump() for m in dedupe(r.mentions)], r.notes
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def get_links(urls: tuple[str, ...], per: int):
+    r = fetch_links(list(urls), per)
+    return [m.model_dump() for m in dedupe(r.mentions)], r.notes
+
+
+def show_notes(notes: list[str]):
+    for n in notes:
+        (st.warning if ("skipped" in n or "failed" in n or "Not a supported" in n) else st.caption)(n)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -124,6 +135,15 @@ def show(res: AnalyzeResponse):
         st.subheader("Purchase intent")
         st.bar_chart(pd.Series(s.purchase_intent, name="mentions"), horizontal=True)
 
+    if len(s.sources) > 1:
+        st.subheader("By platform")
+        by = pd.DataFrame([{"platform": m.source or "unknown", "polarity": m.polarity.value, "score": m.score}
+                           for m in res.mentions if m.about_brand])
+        if not by.empty:
+            t = by.pivot_table(index="platform", columns="polarity", values="score", aggfunc="count", fill_value=0)
+            t["avg score"] = by.groupby("platform")["score"].mean().round(2)
+            st.dataframe(t, width="stretch")
+
     urgent = [m for m in res.mentions if m.needs_attention]
     if urgent:
         st.subheader(f"⚠ Needs attention ({len(urgent)})")
@@ -136,13 +156,14 @@ def show(res: AnalyzeResponse):
         "aspects": ", ".join(f"{a.aspect} ({a.polarity.value})" for a in m.aspects),
         "emotions": ", ".join(e.value for e in m.emotions), "sarcasm": m.is_sarcastic,
         "attention": m.needs_attention, "about brand": m.about_brand, "language": m.language,
-        "intent": m.purchase_intent.value, "author": m.author or "",
+        "intent": m.purchase_intent.value, "platform": m.source or "", "author": m.author or "", "link": m.url or "",
         **({"models agree": m.agreement} if res.provider == "ensemble" else {}),
     } for m in res.mentions]
     df = pd.DataFrame(rows)
     pick = st.multiselect("Show", ["positive", "negative", "mixed", "neutral"],
                           default=["positive", "negative", "mixed", "neutral"])
-    st.dataframe(df[df.sentiment.isin(pick)], hide_index=True, width="stretch")
+    st.dataframe(df[df.sentiment.isin(pick)], hide_index=True, width="stretch",
+                 column_config={"link": st.column_config.LinkColumn("link", display_text="open")})
 
     d1, d2 = st.columns(2)
     d1.download_button("Download table (CSV)", df.to_csv(index=False).encode("utf-8-sig"),
@@ -160,34 +181,58 @@ if password_ok():
     ctx = c2.text_input("About the brand (optional)", placeholder="Category, products, competitors, campaign")
     provider = MODELS[c3.selectbox("Model", list(MODELS))]
 
-    tab_yt, tab_paste, tab_csv = st.tabs(["YouTube video", "Paste comments", "Upload CSV"])
+    tab_search, tab_links, tab_paste, tab_csv = st.tabs(
+        ["Search by brand", "Links (any platform)", "Paste comments", "Upload CSV"])
     mentions: list[dict] | None = None
 
-    with tab_yt:
-        with st.form("yt"):
-            url = st.text_input("YouTube video link", placeholder="https://www.youtube.com/watch?v=...")
-            a, b = st.columns(2)
-            max_c = a.select_slider("Comments to read", options=[50, 100, 250, 500], value=100)
-            order = b.selectbox("Which comments", ["Top comments", "Newest first"])
-            if st.form_submit_button("Analyse video comments", type="primary"):
-                yt_key = secret("YOUTUBE_API_KEY")
-                if not yt_key:
-                    st.error("The app is missing its YouTube key. Add YOUTUBE_API_KEY in the app's Secrets settings.")
-                else:
+    with tab_search:
+        with st.form("search"):
+            st.caption("Finds what people are saying about the brand right now. Each platform needs its key "
+                       "(see the setup guide); platforms without one are skipped.")
+            plats = st.multiselect("Platforms", list(SEARCH_PLATFORMS), default=["youtube", "x", "news"],
+                                   format_func=SEARCH_PLATFORMS.get)
+            per = st.select_slider("Mentions per platform", options=[25, 50, 100, 200], value=50)
+            if st.form_submit_button("Search and analyse", type="primary"):
+                if not brand:
+                    st.error("Add the brand name first.")
+                elif plats:
+                    with st.spinner("Collecting mentions from " + ", ".join(plats) + "..."):
+                        got, notes = get_search(brand, tuple(plats), per)
+                    show_notes(notes)
+                    mentions = got
+
+    with tab_links:
+        with st.form("links"):
+            st.caption("Paste links, one per line: YouTube videos, Instagram posts or reels, Facebook posts, "
+                       "X posts, Reddit threads, Amazon or Flipkart products, Google Maps places.")
+            links = st.text_area("Links", height=140, placeholder="https://www.instagram.com/p/...\nhttps://www.amazon.in/dp/...")
+            per_link = st.select_slider("Comments or reviews per link", options=[25, 50, 100, 250, 500], value=100)
+            if st.form_submit_button("Fetch and analyse", type="primary"):
+                urls = tuple(u.strip() for u in links.splitlines() if u.strip())
+                if urls:
+                    with st.spinner(f"Reading {len(urls)} link(s). Instagram, Amazon and similar can take a few minutes..."):
+                        got, notes = get_links(urls, per_link)
+                    show_notes(notes)
+                    mentions = got
+        with st.expander("Advanced: run any Apify actor (for platforms not listed above)"):
+            with st.form("custom"):
+                actor = st.text_input("Actor id", placeholder="owner/actor-name")
+                src_name = st.text_input("Source name", placeholder="e.g. nykaa, quora, myntra")
+                run_input = st.text_area("Actor input (JSON, copy from the actor's Apify page)", height=120)
+                if st.form_submit_button("Run and analyse"):
                     try:
-                        vid = extract_video_id(url)
-                        with st.spinner("Reading comments from YouTube..."):
-                            video, raw = get_youtube(vid, max_c, "time" if order == "Newest first" else "relevance", yt_key)
-                        st.info(f"**{video['title']}** · {video['channel']} · {len(raw)} comments")
-                        if not brand:
-                            brand = video["channel"]
-                        ctx = ctx or f"Comments on the YouTube video '{video['title']}' by {video['channel']}"
-                        mentions = [{"id": c["id"], "text": c["text"], "source": "youtube", "author": c["author"],
-                                     "published_at": c["published_at"]} for c in raw if c["text"].strip()]
-                    except ValueError:
-                        st.error("That doesn't look like a YouTube video link.")
-                    except YouTubeError as e:
-                        st.error(str(e))
+                        payload = json.loads(run_input or "{}")
+                        if not secret("APIFY_TOKEN"):
+                            st.error("Add APIFY_TOKEN in the app's Secrets settings.")
+                        else:
+                            with st.spinner("Running the actor..."):
+                                got = apify.custom(actor.strip(), payload, secret("APIFY_TOKEN"), src_name.strip() or "other")
+                            st.info(f"{len(got)} items")
+                            mentions = [m.model_dump() for m in got]
+                    except json.JSONDecodeError:
+                        st.error("The actor input isn't valid JSON.")
+                    except Exception as e:
+                        st.error(f"The actor run failed: {e}")
 
     with tab_paste:
         with st.form("paste"):

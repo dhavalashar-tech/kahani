@@ -30,7 +30,22 @@ cp .env.example .env        # paste ANTHROPIC_API_KEY, GEMINI_API_KEY, YOUTUBE_A
 streamlit run app.py
 ```
 
-The page takes a **YouTube video link** (reads its comments), **pasted comments**, or a **CSV**.
+The page has four ways in:
+
+- **Search by brand:** collects current mentions from YouTube (comments on top videos), X, news, Reddit and Instagram hashtags.
+- **Links (any platform):** paste YouTube, Instagram, Facebook, X, Reddit, Amazon, Flipkart or Google Maps links and it reads their comments or reviews. "Advanced" runs any Apify actor for other sites (Nykaa, Myntra, Quora...).
+- **Paste comments** or **upload a CSV** from anywhere else.
+
+Results include a by-platform breakdown.
+
+| Platform | How it's read | Key |
+|---|---|---|
+| YouTube | YouTube Data API (official) | `YOUTUBE_API_KEY` |
+| X / Twitter | X API v2 recent search (official, pay per use) | `X_BEARER_TOKEN` |
+| News | Google News RSS | none |
+| Instagram, Facebook, Amazon, Flipkart, Google Maps, Reddit | Apify actors (public pages) | `APIFY_TOKEN` |
+
+A platform without its key is skipped with a note, and the rest still run. Actor ids and inputs are in `kahani/sources/apify.py`; override one with `KAHANI_APIFY_<PLATFORM>=owner/actor`.
 
 API for other Kahani services:
 
@@ -66,7 +81,7 @@ kahani/providers/       claude.py, gemini.py, mock.py
 kahani/engine.py        batching, ensemble merge, brand summary
 app.py                  Streamlit web page (YouTube link, paste, CSV)
 api.py                  FastAPI service + plain HTML demo (static/index.html)
-kahani/youtube.py       YouTube comment fetch (same as Audience Voice)
+kahani/sources/         platform connectors: yt_api.py, x_api.py, news.py, apify.py
 cli.py                  CSV in, summary out
 samples/                18 sample comments for a fictional brand
 ```
