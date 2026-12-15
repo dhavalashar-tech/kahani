@@ -12,9 +12,11 @@ import os
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
 from kahani.engine import analyze
+from kahani.report import BrandReport, ReportRequest, build_report
+from kahani.report_render import to_html, to_markdown
 from kahani.schema import AnalyzeRequest, AnalyzeResponse, Mention
 
 MAX_MENTIONS = int(os.getenv("KAHANI_MAX_MENTIONS", "500"))
@@ -65,3 +67,17 @@ async def analyze_csv(
     ][:MAX_MENTIONS]
     return analyze(AnalyzeRequest(brand=brand, brand_context=brand_context,
                                   mentions=mentions, provider=provider))
+
+
+@app.post("/v1/report", response_model=BrandReport,
+          responses={200: {"content": {"text/html": {}, "text/markdown": {}}}})
+def brand_report(req: ReportRequest, format: str = "json"):
+    """One brand name in, one pitch-ready report out (format: json, html or md)."""
+    if not req.brand.strip():
+        raise HTTPException(400, "brand is empty")
+    report = build_report(req)
+    if format == "html":
+        return HTMLResponse(to_html(report))
+    if format == "md":
+        return PlainTextResponse(to_markdown(report), media_type="text/markdown")
+    return report
