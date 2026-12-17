@@ -51,7 +51,7 @@ def test_llm_writeup_drops_invented_ids(monkeypatch):
     res.provider = "claude"  # pretend the labels came from Claude so the write-up step runs
     real = res.mentions[0].id
 
-    def fake_write(brand, ctx, stats, items, provider):
+    def fake_write(brand, ctx, stats, items, provider, sponsored=None):
         return Narrative(
             headline="People love the taste but not the price.",
             summary="Mostly positive.",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from html import escape
 
-from .report import BrandReport, Quote, Theme
+from .report import BrandReport, Quote, ReactionStats, SponsoredPost, SponsoredReaction, Theme
 
 PLATFORM_NAMES = {"youtube": "YouTube", "x": "X", "twitter": "X", "review": "Reviews", "news": "News", "reddit": "Reddit", "instagram": "Instagram",
                   "facebook": "Facebook", "amazon": "Amazon", "flipkart": "Flipkart", "google_maps": "Google Maps"}
@@ -52,6 +52,10 @@ max-width:960px;margin:0 auto;padding:8px 4px 32px}
 .kr .pos-t{color:var(--pos)} .kr .neg-t{color:var(--neg)}
 .kr ol.angles li{margin:0 0 8px}
 .kr .empty{color:var(--muted);font-style:italic}
+.kr .theme.spn{border-left-color:#c2185b}
+.kr .takeaway{font-size:16px;background:#fdf0f5;border-radius:8px;padding:10px 14px;margin:0 0 14px}
+.kr .tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;background:#fdf0f5;color:#8a1048;margin-left:6px}
+.kr td small{color:var(--muted)}
 .kr .notes{font-size:12px;color:var(--muted)} .kr .notes li{margin:0}
 """
 
@@ -74,6 +78,94 @@ def _themes_html(items: list[Theme], cls: str, empty: str) -> str:
             f'<div class="theme {cls}"><h3>{escape(t.title)}<small>{t.mentions} mention{"s" * (t.mentions != 1)}</small></h3>'
             f'<p>{escape(t.detail)}</p>{ans}{"".join(_quote_html(q) for q in t.quotes)}</div>')
     return "".join(out)
+
+
+def _views(n: int) -> str:
+    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}K" if n >= 1e3 else str(n)
+
+
+def _paid_tag(p: SponsoredPost) -> str:
+    return "Paid" if p.paid == "paid" else "Likely paid"
+
+
+def _sp_compare_rows(sp: SponsoredReaction):
+    """(label, paid value, compare value) rows for the side-by-side table."""
+    a, b = sp.sponsored, sp.compare
+    if not a:
+        return []
+
+    def col(x: ReactionStats | None, f):
+        return f(x) if x else "–"
+
+    return [
+        ("Comments read", col(a, lambda x: x.comments), col(b, lambda x: x.comments)),
+        ("About the brand", col(a, lambda x: _pct(x.about_brand, x.comments)), col(b, lambda x: _pct(x.about_brand, x.comments))),
+        ("Positive (of those about the brand)", col(a, lambda x: _pct(x.positive, x.about_brand)), col(b, lambda x: _pct(x.positive, x.about_brand))),
+        ("Negative (of those about the brand)", col(a, lambda x: _pct(x.negative, x.about_brand)), col(b, lambda x: _pct(x.negative, x.about_brand))),
+        ("Net sentiment", col(a, lambda x: f"{x.net:+.2f}"), col(b, lambda x: f"{x.net:+.2f}")),
+        ("Talk about buying", col(a, lambda x: _pct(x.buying, x.comments)), col(b, lambda x: _pct(x.buying, x.comments))),
+        ("Praise the sponsorship / trust the creator", col(a, lambda x: x.sponsorship_positive), col(b, lambda x: x.sponsorship_positive)),
+        ("Criticise it ('paid review', 'sold out')", col(a, lambda x: x.sponsorship_negative), col(b, lambda x: x.sponsorship_negative)),
+    ]
+
+
+def _sponsored_html(sp: SponsoredReaction | None, brand: str) -> str:
+    if sp is None:
+        return ""
+    head = ('<h2>How viewers reacted to sponsored content</h2><p class="sub">Paid influencer videos are found from '
+            "YouTube's own paid-promotion label and disclosure words like #ad, “paid partnership” or “in association "
+            "with”, then checked by the model for who the sponsor is.</p>")
+    if not sp.posts:
+        others = (f" {len(sp.other_brand_posts)} were paid for by other brands "
+                  f"({escape(', '.join(sorted({p.sponsor or '?' for p in sp.other_brand_posts})))}).") if sp.other_brand_posts else ""
+        return head + f'<p class="empty">Checked {sp.videos_checked} video(s): none look like paid promotions for {escape(brand)}.{others}</p>'
+
+    def vrow(p: SponsoredPost) -> str:
+        link = f'<a href="{escape(p.url)}" target="_blank" rel="noopener">{escape(p.title)}</a>' if p.url else escape(p.title)
+        why = escape("; ".join(p.signals[:3]))
+        spn = f" · sponsor: {escape(p.sponsor)}" if p.sponsor else ""
+        return (f"<tr><td>{link}<span class='tag'>{_paid_tag(p)}</span><br><small>{why}{spn}</small></td>"
+                f"<td>{escape(p.channel)}</td><td>{_views(p.views)}</td><td>{p.comments}</td></tr>")
+
+    vids = ("<table><thead><tr><th>Video</th><th>Creator</th><th>Views</th><th>Comments read</th></tr></thead><tbody>"
+            + "".join(vrow(p) for p in sp.posts) + "</tbody></table>")
+    cmp_label = sp.compare.label if sp.compare else "Other"
+    rows = "".join(f"<tr><td>{escape(k)}</td><td>{escape(str(a))}</td><td>{escape(str(b))}</td></tr>"
+                   for k, a, b in _sp_compare_rows(sp))
+    table = (f"<table style='margin-top:14px'><thead><tr><th></th><th>Paid videos</th><th>{escape(cmp_label)}</th></tr></thead>"
+             f"<tbody>{rows}</tbody></table>")
+    take = f'<div class="takeaway">{escape(sp.takeaway)}</div>' if sp.takeaway else ""
+    others = ""
+    if sp.other_brand_posts:
+        others = ('<p class="sub" style="margin-top:12px">Also found paid videos for other brands (left out above): '
+                  + escape("; ".join(f"{p.title} ({p.sponsor or 'sponsor unclear'})" for p in sp.other_brand_posts)) + "</p>")
+    return (head + take + vids + table + "<h3 style='font-size:16px;margin:18px 0 8px'>What viewers said under the paid videos</h3>"
+            + _themes_html(sp.themes, "spn", "No clear patterns in these comments yet.") + others)
+
+
+def _sponsored_md(sp: SponsoredReaction | None, brand: str) -> str:
+    if sp is None:
+        return ""
+    out = ["## How viewers reacted to sponsored content\n"]
+    if not sp.posts:
+        out.append(f"_Checked {sp.videos_checked} video(s): none look like paid promotions for {brand}._\n")
+        return "\n".join(out)
+    if sp.takeaway:
+        out.append(f"**{sp.takeaway}**\n")
+    out.append("| Video | Creator | Views | Comments read | Why flagged |\n|---|---|---|---|---|")
+    cell = lambda t: (t or "").replace("|", "/").replace("\n", " ")  # noqa: E731
+    out += [f"| [{cell(p.title)}]({p.url}) ({_paid_tag(p)}) | {cell(p.channel)} | {_views(p.views)} | {p.comments} | "
+            f"{cell('; '.join(p.signals[:3]))}{' · sponsor: ' + cell(p.sponsor) if p.sponsor else ''} |" for p in sp.posts]
+    rows = _sp_compare_rows(sp)
+    if rows:
+        out.append(f"\n| | Paid videos | {sp.compare.label if sp.compare else 'Other'} |\n|---|---|---|")
+        out += [f"| {k} | {a} | {b} |" for k, a, b in rows]
+    out.append("\n### What viewers said under the paid videos\n")
+    out.append(_themes_md(sp.themes, "No clear patterns in these comments yet."))
+    if sp.other_brand_posts:
+        out.append("_Paid videos for other brands, left out above: "
+                   + "; ".join(f"{p.title} ({p.sponsor or 'sponsor unclear'})" for p in sp.other_brand_posts) + "_\n")
+    return "\n".join(out)
 
 
 def to_html_fragment(r: BrandReport) -> str:
@@ -115,6 +207,8 @@ def to_html_fragment(r: BrandReport) -> str:
 
 <h2>What stops people from buying</h2><p class="sub">Reasons people hesitate, refuse, or stopped buying, and how content could answer them.</p>
 {_themes_html(r.objections, "obj", "No purchase objections found in these mentions.")}
+
+{_sponsored_html(r.sponsored, r.brand)}
 
 <h2>By platform</h2><p class="sub">Where the conversation happens and how it differs.</p>
 <table><thead><tr><th>Platform</th><th>Mentions</th><th>Positive</th><th>Negative</th><th>Net</th><th>Most praised</th><th>Top complaint</th></tr></thead>
@@ -189,6 +283,8 @@ _Kahani by Ping · Brand report · {r.generated_at}_
 ## What stops people from buying
 
 {_themes_md(r.objections, "No purchase objections found in these mentions.")}
+
+{_sponsored_md(r.sponsored, r.brand)}
 
 ## By platform
 

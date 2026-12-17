@@ -39,6 +39,16 @@ collects mentions from every platform that has a key (plus any product or post l
 - **what people praise** and **what they complain about**, as themes with real quotes and links
 - **what stops people from buying** (price, availability, trust, health doubts, competitors...), with how content could answer each one
 - a **per-platform breakdown** and **pitch angles** tied to the evidence
+- **how viewers reacted to sponsored content**: paid influencer videos among the YouTube results (and any YouTube links you add)
+  are flagged, and their comments are compared with comments on unpaid videos: sentiment, talk about buying, praise or
+  criticism of the sponsorship itself ("paid review", "bought it because of you"), and how much is about the creator, not the brand
+
+How a video is flagged as paid (`kahani/sponsorship.py`): YouTube's own "includes paid promotion" label
+(`paidProductPlacementDetails`, one extra quota unit per 50 videos), then disclosure words in the title, description and tags
+(#ad, #sponsored, "paid partnership", "sponsored by", "in association with", प्रायोजित; promo codes and affiliate links count
+as "likely paid"), then, with Claude or Gemini, one short model call that confirms it and names the sponsor, so a video paid
+for by a competitor is listed separately instead of counted as the brand's campaign (`KAHANI_SPONSOR_MODEL`).
+Creators who don't disclose and don't use the label can still be missed.
 
 Download it as a self-contained HTML page (Print → Save as PDF for a deck), Markdown, or JSON.
 Quotes can only come from collected mentions: the write-up step cites mention ids, and any id it invents is dropped.
@@ -95,6 +105,7 @@ kahani/prompt.py        the shared labelling rubric, with Indian-language guidan
 kahani/providers/       claude.py, gemini.py, mock.py
 kahani/report.py        brand pitch report: gather, analyse, write up (with quotes checked against real mentions)
 kahani/report_render.py report as a shareable HTML page or Markdown
+kahani/sponsorship.py   paid influencer video detection (YouTube label, disclosure words, model check)
 kahani/engine.py        batching, ensemble merge, brand summary
 app.py                  Streamlit web page (YouTube link, paste, CSV)
 api.py                  FastAPI service + plain HTML demo (static/index.html)

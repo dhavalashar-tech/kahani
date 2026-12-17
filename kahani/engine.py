@@ -67,10 +67,17 @@ def _merge_ensemble(a: MentionSentiment, b: MentionSentiment) -> tuple[MentionSe
     return merged, agree
 
 
+def _post_hint(p) -> str:
+    """Tells the labeller what the comment sits under, so creator talk isn't scored as brand talk."""
+    paid = {"paid": " [paid promotion]", "likely_paid": " [possibly a paid promotion]"}.get(p.paid, "")
+    return f"{p.platform} post by {p.channel or 'unknown'}: {p.title[:120]}{paid}"
+
+
 def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
     provider = (req.provider or os.getenv("KAHANI_PROVIDER", "claude")).lower()
     payload = [
-        {"id": m.id, "text": m.text, **({"source": m.source} if m.source else {})}
+        {"id": m.id, "text": m.text, **({"source": m.source} if m.source else {}),
+         **({"under": _post_hint(m.post)} if m.post else {})}
         for m in req.mentions
     ]
     by_id = {m.id: m for m in req.mentions}
@@ -93,13 +100,15 @@ def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
             else:
                 continue
             scored.append(ScoredMention(**r.model_dump(), provider=used, text=m.text,
-                                        source=m.source, author=m.author, url=m.url, agreement=agree))
+                                        source=m.source, author=m.author, url=m.url, post=m.post,
+                                        agreement=agree))
     else:
         results, errors = _run_provider(provider, req.brand, req.brand_context, payload)
         for mid, m in by_id.items():
             if mid in results:
                 scored.append(ScoredMention(**results[mid].model_dump(), provider=provider,
-                                            text=m.text, source=m.source, author=m.author, url=m.url))
+                                            text=m.text, source=m.source, author=m.author, url=m.url,
+                                            post=m.post))
 
     return AnalyzeResponse(
         brand=req.brand,
