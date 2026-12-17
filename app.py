@@ -43,6 +43,8 @@ for _k in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "YOUTUBE_API_KEY", "X_BEARER_T
 
 from kahani.engine import analyze  # noqa: E402  (after keys are in the environment)
 from kahani.schema import AnalyzeRequest, AnalyzeResponse, Mention  # noqa: E402
+from kahani.report import ALL_PLATFORMS, BrandReport, compose  # noqa: E402
+from kahani.report_render import to_html, to_html_fragment, to_markdown  # noqa: E402
 from kahani.sources import SEARCH_PLATFORMS, apify, dedupe, fetch_links, search_brand  # noqa: E402
 
 MODELS = {
@@ -90,6 +92,33 @@ def run_analysis(brand: str, ctx: str, mentions: list[dict], provider: str) -> d
     req = AnalyzeRequest(brand=brand, brand_context=ctx or None, provider=provider,
                          mentions=[Mention(**m) for m in mentions])
     return analyze(req).model_dump(mode="json")
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def run_report(brand: str, ctx: str, plats: tuple[str, ...], per: int, urls: tuple[str, ...], provider: str):
+    """Gather from every platform + links, analyse, write up. Each step reuses the caches above."""
+    mentions, notes = get_search(brand, plats, per)
+    if urls:
+        more, more_notes = get_links(urls, per)
+        mentions, notes = [m.model_dump() for m in dedupe([Mention(**x) for x in mentions + more])], notes + more_notes
+    mentions = mentions[:500]
+    if not mentions:
+        return None, notes
+    res = AnalyzeResponse.model_validate(run_analysis(brand, ctx, mentions, provider))
+    return compose(res, ctx or None, notes).model_dump(mode="json"), notes
+
+
+def show_report(r: BrandReport):
+    slug = "".join(c if c.isalnum() else "-" for c in r.brand.lower()).strip("-") or "brand"
+    d1, d2, d3 = st.columns(3)
+    d1.download_button("Download report (HTML, to share)", to_html(r), file_name=f"kahani-report-{slug}.html",
+                       mime="text/html", type="primary")
+    d2.download_button("Download report (Markdown)", to_markdown(r), file_name=f"kahani-report-{slug}.md",
+                       mime="text/markdown")
+    d3.download_button("Download data (JSON)", r.model_dump_json(indent=2), file_name=f"kahani-report-{slug}.json",
+                       mime="application/json")
+    st.caption("The HTML file opens in any browser, and Print → Save as PDF turns it into a PDF for the pitch deck.")
+    st.html(to_html_fragment(r))
 
 
 def show(res: AnalyzeResponse):
@@ -181,9 +210,37 @@ if password_ok():
     ctx = c2.text_input("About the brand (optional)", placeholder="Category, products, competitors, campaign")
     provider = MODELS[c3.selectbox("Model", list(MODELS))]
 
-    tab_search, tab_links, tab_paste, tab_csv = st.tabs(
-        ["Search by brand", "Links (any platform)", "Paste comments", "Upload CSV"])
+    tab_report, tab_search, tab_links, tab_paste, tab_csv = st.tabs(
+        ["Brand report", "Search by brand", "Links (any platform)", "Paste comments", "Upload CSV"])
     mentions: list[dict] | None = None
+
+    with tab_report:
+        with st.form("report"):
+            st.caption("One click: collects what people say about the brand on every platform that has a key, "
+                       "reads it all, and writes a pitch-ready report: what people praise, complaints, what stops "
+                       "them buying, real quotes, and a per-platform breakdown. Platforms without a key are skipped.")
+            r_plats = st.multiselect("Platforms", ALL_PLATFORMS, default=ALL_PLATFORMS,
+                                     format_func=SEARCH_PLATFORMS.get, key="r_plats")
+            r_per = st.select_slider("Mentions per platform", options=[25, 50, 100, 200], value=100, key="r_per")
+            r_links = st.text_area("Also include these links (optional)", height=90,
+                                   placeholder="Amazon or Flipkart product pages, the brand's Instagram posts, "
+                                               "YouTube reviews... one per line")
+            if st.form_submit_button("Build report", type="primary"):
+                if not brand:
+                    st.error("Add the brand name first.")
+                elif provider == "mock":
+                    st.warning("The offline demo can't write a real report. Pick Claude or Gemini above.")
+                else:
+                    urls = tuple(u.strip() for u in r_links.splitlines() if u.strip())
+                    with st.spinner(f"Collecting and reading everything about {brand}. "
+                                    "This takes one to three minutes..."):
+                        rep, notes = run_report(brand, ctx, tuple(r_plats), r_per, urls, provider)
+                    show_notes(notes)
+                    if rep is None:
+                        st.error("No mentions found. Check the platform notes above, or add links.")
+                    st.session_state.report = rep
+        if st.session_state.get("report"):
+            show_report(BrandReport.model_validate(st.session_state.report))
 
     with tab_search:
         with st.form("search"):

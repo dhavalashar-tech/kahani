@@ -30,7 +30,22 @@ cp .env.example .env        # paste ANTHROPIC_API_KEY, GEMINI_API_KEY, YOUTUBE_A
 streamlit run app.py
 ```
 
-The page has four ways in:
+### Brand report (one click)
+
+The first tab, **Brand report**, is the pitch feature: type a brand name (e.g. Tata Sampann), press **Build report**, and it
+collects mentions from every platform that has a key (plus any product or post links you add), reads them, and writes one report:
+
+- a headline and summary a brand manager can take in quickly
+- **what people praise** and **what they complain about**, as themes with real quotes and links
+- **what stops people from buying** (price, availability, trust, health doubts, competitors...), with how content could answer each one
+- a **per-platform breakdown** and **pitch angles** tied to the evidence
+
+Download it as a self-contained HTML page (Print → Save as PDF for a deck), Markdown, or JSON.
+Quotes can only come from collected mentions: the write-up step cites mention ids, and any id it invents is dropped.
+The write-up is one extra Claude call (`KAHANI_REPORT_MODEL`, `KAHANI_REPORT_EFFORT`, default `medium`); with Gemini selected, Gemini writes it.
+API: `POST /v1/report` with `{"brand": "...", "links": [...]}`; add `?format=html` or `?format=md` for the finished page.
+
+The page also has four ways in for raw analysis:
 
 - **Search by brand:** collects current mentions from YouTube (comments on top videos), X, news, Reddit and Instagram hashtags.
 - **Links (any platform):** paste YouTube, Instagram, Facebook, X, Reddit, Amazon, Flipkart or Google Maps links and it reads their comments or reviews. "Advanced" runs any Apify actor for other sites (Nykaa, Myntra, Quora...).
@@ -78,6 +93,8 @@ A failed batch doesn't fail the request: the response lists it under `errors`.
 kahani/schema.py        data contracts (what every provider must return)
 kahani/prompt.py        the shared labelling rubric, with Indian-language guidance
 kahani/providers/       claude.py, gemini.py, mock.py
+kahani/report.py        brand pitch report: gather, analyse, write up (with quotes checked against real mentions)
+kahani/report_render.py report as a shareable HTML page or Markdown
 kahani/engine.py        batching, ensemble merge, brand summary
 app.py                  Streamlit web page (YouTube link, paste, CSV)
 api.py                  FastAPI service + plain HTML demo (static/index.html)
