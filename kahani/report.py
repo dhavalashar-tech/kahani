@@ -4,7 +4,8 @@
                      Instagram) plus any links you add (Amazon, Flipkart, Instagram posts...)
     analyze()     -> per-mention sentiment (kahani.engine, unchanged)
     compose()     -> what viewers praise, complaints, purchase objections, real quotes,
-                     per-platform breakdown and pitch angles
+                     per-platform breakdown, pitch angles, and how viewers reacted to paid
+                     influencer videos (kahani.sponsorship flags them)
 
 The write-up comes from one more LLM call that may only cite mention ids it was given, so every
 quote in the report is a real comment, never an invented one. With the mock provider, or if that
@@ -19,14 +20,17 @@ from datetime import datetime, timezone
 
 from pydantic import BaseModel, Field
 
+from . import sponsorship
 from .engine import analyze
-from .schema import AnalyzeRequest, AnalyzeResponse, BrandSummary, Mention, Polarity, ScoredMention
+from .schema import AnalyzeRequest, AnalyzeResponse, BrandSummary, Mention, Polarity, PostInfo, ScoredMention
 from .sources import SEARCH_PLATFORMS, dedupe, fetch_links, search_brand
 
 MAX_MENTIONS = int(os.getenv("KAHANI_MAX_MENTIONS", "500"))
 MAX_FOR_WRITEUP = int(os.getenv("KAHANI_REPORT_MAX_WRITEUP", "400"))
 ALL_PLATFORMS = list(SEARCH_PLATFORMS)
 OBJECTION_INTENTS = {"will_not_buy", "stopped_buying", "considering"}
+BUYING_INTENTS = {"will_buy", "already_bought", "considering"}
+SPONSOR_CATEGORIES = {"influencer_or_sponsorship", "marketing_or_ad"}
 
 
 # ---------------- report shape ----------------
@@ -64,6 +68,41 @@ class PlatformStat(BaseModel):
     top_complaint: str | None = None
 
 
+class ReactionStats(BaseModel):
+    label: str = Field(..., description="e.g. 'Paid videos' or 'Unpaid videos'")
+    comments: int
+    about_brand: int
+    about_creator_only: int = Field(..., description="Comments not about the brand (the creator, the video...)")
+    positive: int
+    negative: int
+    net: float
+    buying: int = Field(..., description="Say they will buy, bought, or are considering it")
+    sponsorship_positive: int = Field(0, description="Positive about the sponsorship itself (trust, 'bought because of you')")
+    sponsorship_negative: int = Field(0, description="Negative about the sponsorship itself ('paid review', 'sold out')")
+
+
+class SponsoredPost(BaseModel):
+    title: str
+    channel: str
+    url: str | None = None
+    views: int = 0
+    paid: str = Field(..., description="paid | likely_paid")
+    signals: list[str] = []
+    sponsor: str | None = None
+    for_brand: bool | None = None
+    comments: int = 0
+
+
+class SponsoredReaction(BaseModel):
+    videos_checked: int
+    posts: list[SponsoredPost] = Field([], description="Paid videos for this brand (or sponsor unknown)")
+    other_brand_posts: list[SponsoredPost] = Field([], description="Paid videos where another brand is the sponsor")
+    sponsored: ReactionStats | None = None
+    compare: ReactionStats | None = None
+    takeaway: str = ""
+    themes: list[Theme] = []
+
+
 class BrandReport(BaseModel):
     brand: str
     brand_context: str | None = None
@@ -78,6 +117,7 @@ class BrandReport(BaseModel):
     pitch_angles: list[str]
     platforms: list[PlatformStat]
     stats: BrandSummary
+    sponsored: SponsoredReaction | None = Field(None, description="How viewers reacted to paid influencer videos")
     coverage: list[str] = Field([], description="Which platforms were read, skipped, or failed")
     errors: list[str] = []
 
@@ -111,6 +151,8 @@ class Narrative(BaseModel):
     complaints: list[_ThemeOut]
     objections: list[_ObjectionOut]
     pitch_angles: list[str]
+    sponsored_takeaway: str = Field("", description="Empty if no mentions are marked [paid video]")
+    sponsored_themes: list[_ThemeOut] = Field([], description="How viewers react to the paid videos")
 
 
 WRITEUP_PROMPT = """You write the brand report inside Kahani, a brand intelligence product by Ping, an Indian creator and media network.
@@ -123,6 +165,10 @@ Write:
 - praise: up to five themes people like. complaints: up to five themes people dislike.
 - objections: up to five reasons people hesitate, refuse, or stopped buying (price, availability, trust, health doubts, prefer a competitor, don't see the need...). Include implied objections, not only explicit "I won't buy". For each, answer: one sentence on how content could address it.
 - pitch_angles: three to five content or campaign ideas, each tied to evidence above (e.g. "A side-by-side cooking test answers the 'is it worth the price' doubt that comes up in 14 comments").
+- Some mentions are comments under paid influencer videos for the brand, marked [paid video]. If there are any:
+  sponsored_takeaway: two or three sentences on how viewers reacted to the paid content compared with the rest (use the numbers given): did it make people want to buy, did they trust the creator, did anyone call it a paid review, did they talk about the product or only the creator.
+  sponsored_themes: up to four themes in those reactions, citing only [paid video] mention ids. These may include comments about the creator or the sponsorship that are not about the product.
+  If there are no [paid video] mentions, leave both empty.
 
 Rules:
 - Cite evidence only with mention_ids from the list. Never invent quotes, numbers, or ids.
@@ -132,7 +178,17 @@ Rules:
 - Plain English. No hype."""
 
 
-def _writeup_input(brand: str, ctx: str | None, stats: BrandSummary, items: list[ScoredMention]) -> str:
+def _writeup_input(brand: str, ctx: str | None, stats: BrandSummary, items: list[ScoredMention],
+                   sponsored: SponsoredReaction | None = None) -> str:
+    paid_ids = _paid_ids(items, sponsored)
+    sp = sponsored.sponsored if sponsored else None
+    cmp_ = sponsored.compare if sponsored else None
+    paid_lines = [
+        f"Comments under paid videos for the brand: {sp.comments} ({sp.about_brand} about the brand, "
+        f"{sp.about_creator_only} about the creator or video only); net {sp.net:+.2f}; {sp.buying} talk about buying; "
+        f"sponsorship praised {sp.sponsorship_positive}, criticised {sp.sponsorship_negative}",
+        *([f"{cmp_.label}: {cmp_.comments} comments; net {cmp_.net:+.2f}; {cmp_.buying} talk about buying"] if cmp_ else []),
+    ] if sp else []
     lines = [
         f"Brand: {brand}",
         *([f"About the brand: {ctx}"] if ctx else []),
@@ -140,23 +196,33 @@ def _writeup_input(brand: str, ctx: str | None, stats: BrandSummary, items: list
         f"mixed {stats.mixed}, neutral {stats.neutral}); net sentiment {stats.net_sentiment:+.2f}",
         f"Platforms: {stats.sources}",
         f"Purchase intent: {stats.purchase_intent}",
+        *paid_lines,
         "",
         "<mentions>",
     ]
     for m in items:
         aspects = "; ".join(f"{a.aspect} ({a.polarity.value})" for a in m.aspects)
         lines.append(
-            f"[{m.id}] {m.source or 'unknown'} | {m.polarity.value} | intent={m.purchase_intent.value}"
+            f"[{m.id}] {m.source or 'unknown'}{' [paid video]' if m.id in paid_ids else ''}"
+            f"{'' if m.about_brand else ' [not about the brand]'} | {m.polarity.value} | intent={m.purchase_intent.value}"
             f"{' | aspects: ' + aspects if aspects else ''}\n  gist: {m.english_gist}\n  text: {m.text[:300]}"
         )
     lines.append("</mentions>")
     return "\n".join(lines)
 
 
-def _pick_for_writeup(items: list[ScoredMention]) -> list[ScoredMention]:
-    """Everything negative or about buying first, then the rest, up to the cap."""
-    rel = [m for m in items if m.about_brand]
+def _paid_ids(items: list[ScoredMention], sponsored: SponsoredReaction | None) -> set[str]:
+    if not sponsored or not sponsored.posts:
+        return set()
+    urls = {p.url for p in sponsored.posts}
+    return {m.id for m in items if m.post and m.post.url in urls}
+
+
+def _pick_for_writeup(items: list[ScoredMention], paid_ids: set[str] = frozenset()) -> list[ScoredMention]:
+    """Comments on paid videos and everything negative or about buying first, then the rest, up to the cap."""
+    rel = [m for m in items if m.about_brand or m.id in paid_ids]
     key = lambda m: (  # noqa: E731
+        0 if m.id in paid_ids else 1,
         0 if m.polarity in (Polarity.negative, Polarity.mixed) or m.purchase_intent.value != "none" else 1,
         -len(m.aspects),
         -m.confidence,
@@ -199,9 +265,10 @@ def _write_with_gemini(system: str, user: str) -> Narrative:
     return Narrative.model_validate_json(r.text or "")
 
 
-def write_narrative(brand, ctx, stats, items, provider: str) -> tuple[Narrative, str]:
+def write_narrative(brand, ctx, stats, items, provider: str, sponsored=None) -> tuple[Narrative, str]:
     """Returns (narrative, written_by). Raises on failure so the caller can fall back."""
-    user = _writeup_input(brand, ctx, stats, _pick_for_writeup(items))
+    picked = _pick_for_writeup(items, _paid_ids(items, sponsored))
+    user = _writeup_input(brand, ctx, stats, picked, sponsored)
     if provider == "gemini":
         return _write_with_gemini(WRITEUP_PROMPT, user), "gemini"
     return _write_with_claude(WRITEUP_PROMPT, user), "claude"
@@ -300,18 +367,110 @@ def platform_stats(items: list[ScoredMention]) -> list[PlatformStat]:
     return sorted(out, key=lambda s: -s.mentions)
 
 
+# ---------------- paid influencer videos ----------------
+
+
+def _reaction(label: str, ms: list[ScoredMention]) -> ReactionStats:
+    rel = [m for m in ms if m.about_brand]
+    pol = Counter(m.polarity for m in rel)
+    sp = [a for m in ms for a in m.aspects if a.category.value in SPONSOR_CATEGORIES]
+    return ReactionStats(
+        label=label, comments=len(ms), about_brand=len(rel), about_creator_only=len(ms) - len(rel),
+        positive=pol[Polarity.positive], negative=pol[Polarity.negative],
+        net=round((pol[Polarity.positive] - pol[Polarity.negative]) / (len(rel) or 1), 2),
+        buying=sum(m.purchase_intent.value in BUYING_INTENTS for m in ms),
+        sponsorship_positive=sum(a.polarity == Polarity.positive for a in sp),
+        sponsorship_negative=sum(a.polarity == Polarity.negative for a in sp),
+    )
+
+
+def sponsored_reaction(brand: str, items: list[ScoredMention], provider: str
+                       ) -> tuple[SponsoredReaction | None, list[ScoredMention], list[str]]:
+    """Finds paid videos among the posts the comments came from and compares how their viewers react.
+
+    Returns (section or None when no comment came with its video, mentions with refined post info, errors).
+    """
+    posts: dict[str, PostInfo] = {}
+    for m in items:
+        if m.post and m.post.id not in posts:
+            p = m.post
+            if not p.features_brand and sponsorship.names_brand(brand, p.title, p.description):
+                p = p.model_copy(update={"features_brand": True})
+            posts[p.id] = p
+    if not posts:
+        return None, items, []
+    refined, err = sponsorship.refine(brand, list(posts.values()), provider)
+    posts = {p.id: p for p in refined}
+    items = [m.model_copy(update={"post": posts[m.post.id]}) if m.post else m for m in items]
+
+    under = Counter(m.post.id for m in items if m.post)
+    paid = [p for p in posts.values() if p.paid != "organic"]
+    mine = [p for p in paid if p.for_brand is not False]
+    others = [p for p in paid if p.for_brand is False]
+
+    def row(p: PostInfo) -> SponsoredPost:
+        return SponsoredPost(title=p.title, channel=p.channel, url=p.url, views=p.views, paid=p.paid,
+                             signals=p.signals, sponsor=p.sponsor, for_brand=p.for_brand, comments=under[p.id])
+
+    out = SponsoredReaction(videos_checked=len(posts), posts=[row(p) for p in mine],
+                            other_brand_posts=[row(p) for p in others])
+    mine_ids = {p.id for p in mine}
+    on_paid = [m for m in items if m.post and m.post.id in mine_ids]
+    if on_paid:
+        out.sponsored = _reaction("Paid videos", on_paid)
+        unpaid = [m for m in items if m.post and m.post.paid == "organic"]
+        rest = unpaid or [m for m in items if not (m.post and m.post.id in mine_ids)]
+        if rest:
+            out.compare = _reaction("Unpaid videos" if unpaid else "Everything else", rest)
+    return out, items, [err] if err else []
+
+
+def _counts_sponsored(brand: str, sp: SponsoredReaction, paid: list[ScoredMention]) -> tuple[str, list[_ThemeOut]]:
+    s, c = sp.sponsored, sp.compare
+    if not s:
+        return "", []
+    vs = f", against {c.net:+.2f} on {c.label.lower()}" if c else ""
+    take = (f"{s.comments} comments under {len(sp.posts)} paid video(s): {s.about_brand} talk about {brand} "
+            f"(net {s.net:+.2f}{vs}) and {s.about_creator_only} only about the creator or the video. "
+            f"{s.buying} talk about buying.")
+    groups = [
+        ("Reacting to the sponsorship", "Comments about the paid deal or the ad itself.",
+         [m.id for m in paid if any(a.category.value in SPONSOR_CATEGORIES for a in m.aspects)]),
+        ("Want to buy", "Comments that say they will buy, bought, or are considering it.",
+         [m.id for m in paid if m.purchase_intent.value in BUYING_INTENTS]),
+        ("Complaints on paid videos", "Negative comments about the brand under the paid videos.",
+         [m.id for m in paid if m.about_brand and m.polarity == Polarity.negative]),
+        ("About the creator, not the product", "Comments that don't mention the brand at all.",
+         [m.id for m in paid if not m.about_brand]),
+    ]
+    return take, [_ThemeOut(title=t, detail=f"{len(ids)} comments. {d}", mention_ids=ids) for t, d, ids in groups if ids]
+
+
+# ---------------- compose ----------------
+
+
 def compose(res: AnalyzeResponse, brand_context: str | None = None, coverage: list[str] | None = None) -> BrandReport:
     """Turn an analysed set of mentions into the pitch report."""
-    by_id = {m.id: m for m in res.mentions if m.about_brand}
     errors = list(res.errors)
+    sponsored, items, sp_err = sponsored_reaction(res.brand, res.mentions, res.provider)
+    errors += sp_err
+    by_id = {m.id: m for m in items if m.about_brand}
     narrative, written_by = None, "counts"
     if res.provider != "mock" and by_id:
         try:
-            narrative, written_by = write_narrative(res.brand, brand_context, res.summary, res.mentions, res.provider)
+            narrative, written_by = write_narrative(res.brand, brand_context, res.summary, items, res.provider,
+                                                    sponsored)
         except Exception as e:  # the report still ships, built from counts
             errors.append(f"Write-up step failed, report built from counts instead: {str(e)[:200]}")
     if narrative is None:
-        narrative = _counts_narrative(res.brand, res.summary, res.mentions)
+        narrative = _counts_narrative(res.brand, res.summary, items)
+    if sponsored and sponsored.sponsored:
+        paid_ids = _paid_ids(items, sponsored)
+        paid_by_id = {m.id: m for m in items if m.id in paid_ids}
+        take, themes = narrative.sponsored_takeaway.strip(), narrative.sponsored_themes
+        if not take and not themes:  # mock, or the model left it empty
+            take, themes = _counts_sponsored(res.brand, sponsored, list(paid_by_id.values()))
+        sponsored.takeaway, sponsored.themes = take, _themes(themes, paid_by_id)
 
     return BrandReport(
         brand=res.brand,
@@ -327,6 +486,7 @@ def compose(res: AnalyzeResponse, brand_context: str | None = None, coverage: li
         pitch_angles=[a for a in narrative.pitch_angles if a.strip()],
         platforms=platform_stats(res.mentions),
         stats=res.summary,
+        sponsored=sponsored,
         coverage=coverage or [],
         errors=errors,
     )
@@ -339,7 +499,7 @@ def gather(brand: str, platforms: list[str] | None = None, per_platform: int = 1
     found = search_brand(brand, plats, per_platform)
     mentions, notes = found.mentions, list(found.notes)
     if links:
-        got = fetch_links(links, per_platform)
+        got = fetch_links(links, per_platform, brand=brand)
         mentions += got.mentions
         notes += got.notes
     return dedupe(mentions)[:MAX_MENTIONS], notes

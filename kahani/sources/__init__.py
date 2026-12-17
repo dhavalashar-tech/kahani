@@ -23,7 +23,8 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from ..schema import Mention
+from .. import sponsorship
+from ..schema import Mention, PostInfo
 from . import apify, news, x_api, yt_api
 
 
@@ -53,6 +54,20 @@ def _env(name: str) -> str:
 # ---------------- search by brand ----------------
 
 
+def _video_posts(ids: list[str], key: str, brand: str | None) -> tuple[dict[str, PostInfo], str | None]:
+    """Video details + paid-promotion check. A failure here must not stop the comments."""
+    try:
+        infos = yt_api.fetch_videos_info(ids, key)
+    except Exception as e:  # noqa: BLE001
+        return {}, f"YouTube: could not check videos for paid promotion ({str(e)[:120]})"
+    return {vid: sponsorship.classify(info, brand) for vid, info in infos.items()}, None
+
+
+def _paid_note(posts: dict[str, PostInfo]) -> list[str]:
+    paid = [p for p in posts.values() if p.paid != "organic"]
+    return [f"YouTube: {len(paid)} of {len(posts)} videos look like paid promotions"] if paid else []
+
+
 def _search_one(platform: str, brand: str, limit: int) -> Fetched:
     out = Fetched()
     if platform == "youtube":
@@ -60,13 +75,16 @@ def _search_one(platform: str, brand: str, limit: int) -> Fetched:
         if not key:
             return Fetched(notes=["YouTube skipped: add YOUTUBE_API_KEY"])
         videos = yt_api.search_videos(brand, key, max_videos=5)
+        posts, err = _video_posts([v["id"] for v in videos], key, brand)
         per_video = max(10, limit // max(1, len(videos)))
         for v in videos:
             for c in yt_api.fetch_comments(v["id"], key, max_comments=per_video, include_replies=False):
                 out.mentions.append(Mention(
                     id=f"yt-{c.id}", text=c.text, source="youtube", author=c.author,
-                    url=f"https://www.youtube.com/watch?v={v['id']}", published_at=c.published_at))
+                    url=f"https://www.youtube.com/watch?v={v['id']}", published_at=c.published_at,
+                    post=posts.get(v["id"])))
         out.notes.append(f"YouTube: {len(out.mentions)} comments from {len(videos)} videos")
+        out.notes += _paid_note(posts) + ([err] if err else [])
     elif platform == "x":
         token = _env("X_BEARER_TOKEN")
         if not token:
@@ -122,7 +140,7 @@ def detect_platform(url: str) -> str | None:
     return None
 
 
-def fetch_links(urls: list[str], limit_per_link: int = 100) -> Fetched:
+def fetch_links(urls: list[str], limit_per_link: int = 100, brand: str | None = None) -> Fetched:
     out = Fetched()
     groups: dict[str, list[str]] = {}
     for u in (u.strip() for u in urls):
@@ -142,13 +160,16 @@ def fetch_links(urls: list[str], limit_per_link: int = 100) -> Fetched:
                     out.notes.append("YouTube links skipped: add YOUTUBE_API_KEY")
                     continue
                 n0 = len(out.mentions)
-                for u in links:
-                    vid = yt_api.extract_video_id(u)
+                vids = [yt_api.extract_video_id(u) for u in links]
+                posts, err = _video_posts(vids, key, brand)
+                for vid in vids:
                     for c in yt_api.fetch_comments(vid, key, max_comments=limit_per_link):
                         out.mentions.append(Mention(
                             id=f"yt-{c.id}", text=c.text, source="youtube", author=c.author,
-                            url=f"https://www.youtube.com/watch?v={vid}", published_at=c.published_at))
+                            url=f"https://www.youtube.com/watch?v={vid}", published_at=c.published_at,
+                            post=posts.get(vid)))
                 out.notes.append(f"YouTube: {len(out.mentions) - n0} comments from {len(links)} video(s)")
+                out.notes += _paid_note(posts) + ([err] if err else [])
             elif platform == "x":
                 token = _env("X_BEARER_TOKEN")
                 if not token:

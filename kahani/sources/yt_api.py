@@ -77,6 +77,29 @@ def fetch_video_info(video_id: str, api_key: str, session: requests.Session | No
     }
 
 
+def fetch_videos_info(video_ids: list[str], api_key: str, session: requests.Session | None = None) -> dict[str, dict]:
+    """Title, channel, description, tags, views and YouTube's paid-promotion label for up to 50
+    videos per call (1 quota unit per call). Videos that are gone are left out."""
+    session = session or requests.Session()
+    out: dict[str, dict] = {}
+    ids = list(dict.fromkeys(video_ids))
+    for i in range(0, len(ids), 50):
+        data = _get(session, "videos", {"part": "snippet,statistics,paidProductPlacementDetails",
+                                         "id": ",".join(ids[i:i + 50]), "key": api_key})
+        for it in data.get("items") or []:
+            sn, st = it.get("snippet", {}), it.get("statistics", {})
+            out[it["id"]] = {
+                "id": it["id"],
+                "title": sn.get("title", ""),
+                "channel": sn.get("channelTitle", ""),
+                "description": (sn.get("description") or "")[:3000],
+                "tags": sn.get("tags") or [],
+                "views": int(st.get("viewCount", 0) or 0),
+                "has_paid_label": bool((it.get("paidProductPlacementDetails") or {}).get("hasPaidProductPlacement")),
+            }
+    return out
+
+
 def fetch_comments(
     video_id: str,
     api_key: str,

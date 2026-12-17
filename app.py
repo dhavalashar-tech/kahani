@@ -218,7 +218,8 @@ if password_ok():
         with st.form("report"):
             st.caption("One click: collects what people say about the brand on every platform that has a key, "
                        "reads it all, and writes a pitch-ready report: what people praise, complaints, what stops "
-                       "them buying, real quotes, and a per-platform breakdown. Platforms without a key are skipped.")
+                       "them buying, real quotes, a per-platform breakdown, and how viewers reacted to paid influencer "
+                       "videos. Platforms without a key are skipped.")
             r_plats = st.multiselect("Platforms", ALL_PLATFORMS, default=ALL_PLATFORMS,
                                      format_func=SEARCH_PLATFORMS.get, key="r_plats")
             r_per = st.select_slider("Mentions per platform", options=[25, 50, 100, 200], value=100, key="r_per")

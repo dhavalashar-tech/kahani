@@ -62,6 +62,23 @@ class PurchaseIntent(str, Enum):
 # ---------- input ----------
 
 
+class PostInfo(BaseModel):
+    """The video or post a comment sits under, and whether it looks like a paid promotion."""
+
+    id: str
+    platform: str = "youtube"
+    url: Optional[str] = None
+    title: str = ""
+    channel: str = ""
+    views: int = 0
+    description: str = Field("", description="Start of the description, used to check for paid promotion")
+    paid: str = Field("organic", description="paid | likely_paid | organic")
+    signals: list[str] = Field([], description="Why it was flagged: YouTube label, #ad, 'paid partnership'...")
+    sponsor: Optional[str] = Field(None, description="Who paid for it, when known")
+    for_brand: Optional[bool] = Field(None, description="Is the promotion for the brand being reported on")
+    features_brand: bool = Field(False, description="Brand named in the title, description or tags")
+
+
 class Mention(BaseModel):
     """One piece of brand-related text: a YouTube comment, tweet, review..."""
 
@@ -71,6 +88,7 @@ class Mention(BaseModel):
     author: Optional[str] = None
     url: Optional[str] = None
     published_at: Optional[str] = None
+    post: Optional[PostInfo] = Field(None, description="The video/post this comment is under, if known")
 
 
 class AnalyzeRequest(BaseModel):
@@ -126,6 +144,7 @@ class ScoredMention(MentionSentiment):
     source: Optional[str] = None
     author: Optional[str] = None
     url: Optional[str] = None
+    post: Optional[PostInfo] = None
     agreement: Optional[bool] = Field(
         None, description="Ensemble only: did Claude and Gemini agree on polarity"
     )

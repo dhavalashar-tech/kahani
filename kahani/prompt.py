@@ -12,6 +12,7 @@ How people write here:
 - Sarcasm is common ("wah kya quality hai, ek din mein toot gaya"). When praise words describe a bad outcome, it is negative and is_sarcastic is true.
 - Emojis carry meaning (😂 can be mockery, 🔥 praise, 🤡 contempt). Use them.
 - Comments under a sponsored video may be about the creator, not the brand. If the mention is not really about the brand or its products, set about_brand to false and polarity to neutral.
+- A mention may say what it sits "under" (the video or post, and whether that is a paid promotion). Use it as context only. Reactions to the sponsorship itself ("paid review", "sold out", "trust your recommendation", "bought it because of you") get an aspect with category influencer_or_sponsorship. If such a reaction says nothing about the brand or product, about_brand stays false.
 
 For each mention:
 - polarity is the author's overall stance toward the brand. Use mixed only when there is real praise and a real complaint.
