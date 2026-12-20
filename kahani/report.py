@@ -129,6 +129,8 @@ class ReportRequest(BaseModel):
     platforms: list[str] | None = Field(None, description=f"Default: all of {ALL_PLATFORMS}")
     per_platform: int = Field(100, ge=5, le=300)
     links: list[str] = Field([], description="Optional product pages, posts or videos to include")
+    search_terms: list[str] = Field([], description="What to search for instead of the bare brand name, "
+                                                    "e.g. ['boAt earbuds'] when the name is also an everyday word")
 
 
 # ---------------- what the LLM writes ----------------
@@ -297,6 +299,14 @@ def _counts_narrative(brand: str, stats: BrandSummary, items: list[ScoredMention
                                 mention_ids=ids, answer="")
                   for r, ids in sorted(by_reason.items(), key=lambda kv: -len(kv[1]))[:5]]
 
+    if not rel:
+        n = len(items)
+        return Narrative(headline=f"None of the {n} mentions collected were about {brand}.",
+                         summary=(f"The search found {n} posts, but they were about other things. Add search words "
+                                  f"only {brand} would match (a product name, or \"{brand}\" plus its category) "
+                                  "and run the report again."),
+                         praise=[], complaints=[], objections=[], pitch_angles=[])
+
     mood = "positive" if stats.net_sentiment > 0.15 else "negative" if stats.net_sentiment < -0.15 else "mixed"
     top_p = stats.top_praised[0].aspect if stats.top_praised else None
     top_c = stats.top_complaints[0].aspect if stats.top_complaints else None
@@ -449,9 +459,21 @@ def _counts_sponsored(brand: str, sp: SponsoredReaction, paid: list[ScoredMentio
 # ---------------- compose ----------------
 
 
+def off_topic_warning(brand: str, total: int, about: int) -> str | None:
+    """Most results being about something else usually means the brand name is also an everyday word."""
+    if total < 10 or about >= 0.2 * total:
+        return None
+    return (f"Only {about} of {total} mentions collected were about {brand}. The rest were about something else, "
+            f"usually because \"{brand}\" is also an everyday word. Fill in \"Search words\" with phrases only "
+            f"the brand would use (for example \"{brand} earbuds\" or a product name) and run the report again.")
+
+
 def compose(res: AnalyzeResponse, brand_context: str | None = None, coverage: list[str] | None = None) -> BrandReport:
     """Turn an analysed set of mentions into the pitch report."""
     errors = list(res.errors)
+    warn = off_topic_warning(res.brand, len(res.mentions), sum(1 for m in res.mentions if m.about_brand))
+    if warn:
+        errors.insert(0, warn)
     sponsored, items, sp_err = sponsored_reaction(res.brand, res.mentions, res.provider)
     errors += sp_err
     by_id = {m.id: m for m in items if m.about_brand}
@@ -493,10 +515,10 @@ def compose(res: AnalyzeResponse, brand_context: str | None = None, coverage: li
 
 
 def gather(brand: str, platforms: list[str] | None = None, per_platform: int = 100,
-           links: list[str] | None = None) -> tuple[list[Mention], list[str]]:
+           links: list[str] | None = None, terms: list[str] | None = None) -> tuple[list[Mention], list[str]]:
     """Mentions from every platform (ones without a key are skipped with a note) plus any links."""
     plats = [p for p in (platforms or ALL_PLATFORMS) if p in SEARCH_PLATFORMS]
-    found = search_brand(brand, plats, per_platform)
+    found = search_brand(brand, plats, per_platform, terms)
     mentions, notes = found.mentions, list(found.notes)
     if links:
         got = fetch_links(links, per_platform, brand=brand)
@@ -506,7 +528,7 @@ def gather(brand: str, platforms: list[str] | None = None, per_platform: int = 1
 
 
 def build_report(req: ReportRequest) -> BrandReport:
-    mentions, notes = gather(req.brand, req.platforms, req.per_platform, req.links)
+    mentions, notes = gather(req.brand, req.platforms, req.per_platform, req.links, req.search_terms)
     provider = (req.provider or os.getenv("KAHANI_PROVIDER", "claude")).lower()
     if not mentions:
         empty = AnalyzeResponse(brand=req.brand, provider=provider, mentions=[],

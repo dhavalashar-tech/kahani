@@ -46,8 +46,10 @@ def _search(query: str, token: str, limit: int) -> list[Mention]:
     return out[:limit]
 
 
-def search_recent(brand: str, token: str, limit: int = 100) -> list[Mention]:
-    return _search(f'"{brand}" -is:retweet', token, limit)
+def search_recent(brand: str, token: str, limit: int = 100, terms: list[str] | None = None) -> list[Mention]:
+    words = [f'"{t}"' for t in (terms or [brand])]
+    query = words[0] if len(words) == 1 else f"({' OR '.join(words)})"
+    return _search(f"{query} -is:retweet", token, limit)
 
 
 def replies_to(url: str, token: str, limit: int = 100) -> list[Mention]:

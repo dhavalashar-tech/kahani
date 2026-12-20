@@ -43,7 +43,7 @@ for _k in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "YOUTUBE_API_KEY", "X_BEARER_T
 
 from kahani.engine import analyze  # noqa: E402  (after keys are in the environment)
 from kahani.schema import AnalyzeRequest, AnalyzeResponse, Mention  # noqa: E402
-from kahani.report import ALL_PLATFORMS, BrandReport, compose  # noqa: E402
+from kahani.report import ALL_PLATFORMS, BrandReport, compose, off_topic_warning  # noqa: E402
 from kahani.report_render import to_html, to_html_fragment, to_markdown  # noqa: E402
 from kahani.sources import SEARCH_PLATFORMS, apify, dedupe, fetch_links, search_brand  # noqa: E402
 
@@ -71,8 +71,8 @@ def password_ok() -> bool:
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def get_search(brand: str, platforms: tuple[str, ...], per: int):
-    r = search_brand(brand, list(platforms), per)
+def get_search(brand: str, platforms: tuple[str, ...], per: int, terms: tuple[str, ...] = ()):
+    r = search_brand(brand, list(platforms), per, list(terms) or None)
     return [m.model_dump() for m in dedupe(r.mentions)], r.notes
 
 
@@ -95,9 +95,10 @@ def run_analysis(brand: str, ctx: str, mentions: list[dict], provider: str) -> d
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def run_report(brand: str, ctx: str, plats: tuple[str, ...], per: int, urls: tuple[str, ...], provider: str):
+def run_report(brand: str, ctx: str, plats: tuple[str, ...], per: int, urls: tuple[str, ...], provider: str,
+               terms: tuple[str, ...] = ()):
     """Gather from every platform + links, analyse, write up. Each step reuses the caches above."""
-    mentions, notes = get_search(brand, plats, per)
+    mentions, notes = get_search(brand, plats, per, terms)
     if urls:
         more, more_notes = get_links(urls, per)
         mentions, notes = [m.model_dump() for m in dedupe([Mention(**x) for x in mentions + more])], notes + more_notes
@@ -118,6 +119,9 @@ def show_report(r: BrandReport):
     d3.download_button("Download data (JSON)", r.model_dump_json(indent=2), file_name=f"kahani-report-{slug}.json",
                        mime="application/json")
     st.caption("The HTML file opens in any browser, and Print → Save as PDF turns it into a PDF for the pitch deck.")
+    warn = off_topic_warning(r.brand, r.stats.total, r.stats.about_brand)
+    if warn:
+        st.warning(warn)
     st.html(to_html_fragment(r))
 
 
@@ -224,6 +228,10 @@ if password_ok():
                        "reads it all, and writes a pitch-ready report: what people praise, complaints, what stops "
                        "them buying, real quotes, a per-platform breakdown, and how viewers reacted to paid influencer "
                        "videos. Platforms without a key are skipped.")
+            r_terms = st.text_input(
+                "Search words (optional)", key="r_terms",
+                placeholder="Use when the brand name is also an everyday word, e.g. boAt earbuds, boAt Airdopes",
+                help="Comma-separated. Each platform searches for these instead of the bare brand name.")
             r_plats = st.multiselect("Platforms", ALL_PLATFORMS, default=ALL_PLATFORMS,
                                      format_func=SEARCH_PLATFORMS.get, key="r_plats")
             r_per = st.select_slider("Mentions per platform", options=[25, 50, 100, 200], value=100, key="r_per")
@@ -237,9 +245,10 @@ if password_ok():
                     st.warning("The offline demo can't write a real report. Pick Claude or Gemini above.")
                 else:
                     urls = tuple(u.strip() for u in r_links.splitlines() if u.strip())
+                    terms = tuple(t.strip() for t in r_terms.split(",") if t.strip())
                     with st.spinner(f"Collecting and reading everything about {brand}. "
                                     "This takes one to three minutes..."):
-                        rep, notes = run_report(brand, ctx, tuple(r_plats), r_per, urls, provider)
+                        rep, notes = run_report(brand, ctx, tuple(r_plats), r_per, urls, provider, terms)
                     show_notes(notes)
                     if rep is None:
                         st.error("No mentions found. Check the platform notes above, or add links.")

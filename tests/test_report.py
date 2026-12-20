@@ -25,7 +25,7 @@ def _mentions():
 def _stub_sources(monkeypatch, mentions=None):
     seen = {}
 
-    def fake_search(brand, platforms, limit):
+    def fake_search(brand, platforms, limit, terms=None):
         seen["platforms"] = platforms
         return Fetched(mentions=list(mentions if mentions is not None else _mentions()),
                        notes=["YouTube: 18 comments from 3 videos", "X skipped: add X_BEARER_TOKEN"])
@@ -108,3 +108,27 @@ def test_api_report_formats(monkeypatch):
     assert h.status_code == 200 and h.headers["content-type"].startswith("text/html")
     m = client.post("/v1/report?format=md", json=body)
     assert m.status_code == 200 and "## What people praise" in m.text
+
+
+def test_off_topic_results_say_so(monkeypatch):
+    """'boat' the brand vs boats: when almost nothing is about the brand, say why and what to do."""
+    res = analyze(AnalyzeRequest(brand="Chaiwala Co.", provider="mock", mentions=_mentions()))
+    res.mentions = [m.model_copy(update={"about_brand": False}) for m in res.mentions]
+    r = compose(res)
+    assert r.headline.startswith("None of the 18 mentions")
+    assert any("Search words" in e for e in r.errors)
+
+
+def test_search_words_reach_every_platform(monkeypatch):
+    from kahani import sources
+    from kahani.sources import apify, news, x_api
+    monkeypatch.setenv("X_BEARER_TOKEN", "t")
+    monkeypatch.setenv("APIFY_TOKEN", "t")
+    got = {}
+    monkeypatch.setattr(news, "google_news", lambda b, limit, terms=None: got.setdefault("news", terms) and [])
+    monkeypatch.setattr(x_api, "_search", lambda q, tok, limit: got.setdefault("x", q) and [])
+    monkeypatch.setattr(apify, "run_actor", lambda actor, inp, tok, limit: got.setdefault("reddit", inp) and [])
+    sources.search_brand("boat", ["news", "x", "reddit"], 10, ["boAt earbuds", "boAt Airdopes"])
+    assert got["news"] == ["boAt earbuds", "boAt Airdopes"]
+    assert got["x"] == '("boAt earbuds" OR "boAt Airdopes") -is:retweet'
+    assert got["reddit"]["searches"] == ["boAt earbuds", "boAt Airdopes"]
