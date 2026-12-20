@@ -118,9 +118,9 @@ def from_links(platform: str, urls: list[str], token: str, limit: int = 100) -> 
     return to_mentions(items, platform, p.text_fields)
 
 
-def search(platform: str, brand: str, token: str, limit: int = 100) -> list[Mention]:
+def search(platform: str, brand: str, token: str, limit: int = 100, terms: list[str] | None = None) -> list[Mention]:
     p = SEARCH_PRESETS[platform]
-    items = run_actor(_actor_id(platform + "_search", p), p.build_input([brand], limit), token, limit)
+    items = run_actor(_actor_id(platform + "_search", p), p.build_input(terms or [brand], limit), token, limit)
     return to_mentions(items, platform, p.text_fields)
 
 

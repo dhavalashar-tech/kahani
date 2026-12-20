@@ -114,7 +114,7 @@ def _campaign_mentions():
 
 
 def test_report_compares_paid_and_unpaid(monkeypatch):
-    monkeypatch.setattr(report, "search_brand", lambda b, p, n: Fetched(mentions=_campaign_mentions()))
+    monkeypatch.setattr(report, "search_brand", lambda b, p, n, t=None: Fetched(mentions=_campaign_mentions()))
     r = build_report(ReportRequest(brand="Tata Sampann", provider="mock"))
     sp = r.sponsored
     assert sp and sp.videos_checked == 2 and len(sp.posts) == 1 and sp.posts[0].comments == 4
@@ -127,7 +127,7 @@ def test_report_compares_paid_and_unpaid(monkeypatch):
 
 def test_no_paid_videos_says_so(monkeypatch):
     ms = [m.model_copy(update={"post": _post("FREE")}) for m in _campaign_mentions()]
-    monkeypatch.setattr(report, "search_brand", lambda b, p, n: Fetched(mentions=ms))
+    monkeypatch.setattr(report, "search_brand", lambda b, p, n, t=None: Fetched(mentions=ms))
     r = build_report(ReportRequest(brand="Tata Sampann", provider="mock"))
     assert r.sponsored and not r.sponsored.posts and r.sponsored.sponsored is None
     assert "none look like paid promotions" in to_html(r)
@@ -135,7 +135,7 @@ def test_no_paid_videos_says_so(monkeypatch):
 
 def test_no_videos_no_section(monkeypatch):
     monkeypatch.setattr(report, "search_brand",
-                        lambda b, p, n: Fetched(mentions=[Mention(id="a", text="good", source="news")]))
+                        lambda b, p, n, t=None: Fetched(mentions=[Mention(id="a", text="good", source="news")]))
     r = build_report(ReportRequest(brand="X", provider="mock"))
     assert r.sponsored is None and "sponsored content" not in to_html(r)
 

@@ -24,7 +24,7 @@ def test_detect_platform():
 def test_missing_keys_are_skipped_not_fatal(monkeypatch):
     for k in ("YOUTUBE_API_KEY", "X_BEARER_TOKEN", "APIFY_TOKEN"):
         monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr(news, "google_news", lambda brand, limit: [])
+    monkeypatch.setattr(news, "google_news", lambda brand, limit, **_: [])
     r = search_brand("Chaiwala", ["youtube", "x", "reddit", "news"], 10)
     assert r.mentions == []
     assert any("YouTube skipped" in n for n in r.notes)
@@ -133,7 +133,7 @@ def test_one_platform_failing_keeps_others(monkeypatch):
 
     monkeypatch.setattr(x_api, "search_recent", boom)
     monkeypatch.setattr(news, "google_news",
-                        lambda brand, limit: [sources.Mention(id="n1", text="headline", source="news")])
+                        lambda brand, limit, **_: [sources.Mention(id="n1", text="headline", source="news")])
     r = search_brand("b", ["x", "news"], 10)
     assert [m.id for m in r.mentions] == ["n1"]
     assert any("x: failed" in n for n in r.notes)

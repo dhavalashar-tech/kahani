@@ -41,7 +41,7 @@ def _run_provider(name, brand, ctx, payload) -> tuple[dict[str, MentionSentiment
             return [], f"{e} (batch starting {batch[0]['id']})"
 
     results: dict[str, MentionSentiment] = {}
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+    with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, getattr(provider, "max_workers", MAX_WORKERS))) as pool:
         for res, err in pool.map(work, list(_chunks(payload, BATCH_SIZE))):
             if err:
                 errors.append(err)
@@ -51,6 +51,18 @@ def _run_provider(name, brand, ctx, payload) -> tuple[dict[str, MentionSentiment
     if missing and not errors:
         errors.append(f"{name}: no result for {len(missing)} mention(s): {missing[:5]}")
     return results, errors
+
+
+def _second_opinion_note(errs, got, name, other=None, other_got=None, payload=None) -> list[str]:
+    """One plain line instead of an error per batch when the other model covered the gap."""
+    if not errs or other is None or not payload:
+        return errs
+    missing = [m["id"] for m in payload if m["id"] not in got]
+    if not missing or not all(mid in other_got for mid in missing):
+        return errs
+    first = errs[0].split(" (batch starting")[0]
+    return [f"{name} could not label {len(missing)} of {len(payload)} mentions (it was busy or over its "
+            f"limit), so {other}'s labels were used for those. First error: {first[:160]}"]
 
 
 def _merge_ensemble(a: MentionSentiment, b: MentionSentiment) -> tuple[MentionSentiment, bool]:
@@ -93,7 +105,7 @@ def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
             fc = pool.submit(_run_provider, "claude", req.brand, req.brand_context, payload)
             fg = pool.submit(_run_provider, "gemini", req.brand, req.brand_context, payload)
             (rc, ec), (rg, eg) = fc.result(), fg.result()
-        errors += ec + eg
+        errors += _second_opinion_note(ec, rc, "Claude") + _second_opinion_note(eg, rg, "Gemini", "Claude", rc, payload)
         for mid, m in by_id.items():
             a, b = rc.get(mid), rg.get(mid)
             if a and b:

@@ -13,8 +13,10 @@ import requests
 from ..schema import Mention
 
 
-def google_news(brand: str, limit: int = 50, hl: str = "en-IN", gl: str = "IN") -> list[Mention]:
-    url = (f"https://news.google.com/rss/search?q={quote_plus(chr(34) + brand + chr(34))}"
+def google_news(brand: str, limit: int = 50, hl: str = "en-IN", gl: str = "IN",
+                terms: list[str] | None = None) -> list[Mention]:
+    q = " OR ".join(f'"{t}"' for t in (terms or [brand]))
+    url = (f"https://news.google.com/rss/search?q={quote_plus(q)}"
            f"&hl={hl}&gl={gl}&ceid={gl}:{hl.split('-')[0]}")
     r = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0 (compatible; KahaniBot/0.1)"})
     r.raise_for_status()

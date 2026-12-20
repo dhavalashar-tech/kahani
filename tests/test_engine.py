@@ -100,3 +100,40 @@ def test_ensemble_without_gemini_key_uses_claude_only(monkeypatch):
     assert "gemini" not in asked
     assert res.provider == "claude" and res.mentions[0].provider == "claude"
     assert any("Gemini" in e for e in res.errors)
+
+
+def test_ensemble_gemini_failing_gives_one_plain_note(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
+    monkeypatch.setattr(engine, "BATCH_SIZE", 2)
+
+    class Busy(Provider):
+        def analyze_batch(self, brand, ctx, mentions):
+            raise ProviderError("gemini: API error 503: busy")
+    monkeypatch.setattr(engine, "get_provider", lambda n: Busy() if n == "gemini" else _fake(Polarity.positive, 0.7))
+    ms = [Mention(id=str(i), text="t") for i in range(6)]
+    res = engine.analyze(AnalyzeRequest(brand="b", provider="ensemble", mentions=ms))
+    assert len(res.mentions) == 6 and all(m.provider == "claude" and m.about_brand for m in res.mentions)
+    assert len(res.errors) == 1 and "Claude's labels were used" in res.errors[0]
+
+
+def test_gemini_retries_when_busy(monkeypatch):
+    from google.genai import errors as genai_errors
+
+    import kahani.providers.gemini as gem
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
+    monkeypatch.setattr(gem.time, "sleep", lambda s: None)
+    calls = []
+
+    class Resp:
+        text = '{"results": []}'
+
+    class Models:
+        def generate_content(self, **kw):
+            calls.append(1)
+            if len(calls) == 1:
+                raise genai_errors.APIError(503, {"error": {"message": "busy", "status": "UNAVAILABLE"}})
+            return Resp()
+    p = gem.GeminiProvider()
+    p.client = type("C", (), {"models": Models()})()
+    assert p.analyze_batch("b", None, [{"id": "1", "text": "t"}]) == []
+    assert len(calls) == 2

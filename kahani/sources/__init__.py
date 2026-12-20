@@ -68,13 +68,14 @@ def _paid_note(posts: dict[str, PostInfo]) -> list[str]:
     return [f"YouTube: {len(paid)} of {len(posts)} videos look like paid promotions"] if paid else []
 
 
-def _search_one(platform: str, brand: str, limit: int) -> Fetched:
+def _search_one(platform: str, brand: str, limit: int, terms: list[str] | None = None) -> Fetched:
+    terms = [t.strip() for t in (terms or []) if t.strip()] or [brand]
     out = Fetched()
     if platform == "youtube":
         key = _env("YOUTUBE_API_KEY")
         if not key:
             return Fetched(notes=["YouTube skipped: add YOUTUBE_API_KEY"])
-        videos = yt_api.search_videos(brand, key, max_videos=5)
+        videos = yt_api.search_videos(" | ".join(terms), key, max_videos=5)
         posts, err = _video_posts([v["id"] for v in videos], key, brand)
         per_video = max(10, limit // max(1, len(videos)))
         for v in videos:
@@ -89,26 +90,29 @@ def _search_one(platform: str, brand: str, limit: int) -> Fetched:
         token = _env("X_BEARER_TOKEN")
         if not token:
             return Fetched(notes=["X skipped: add X_BEARER_TOKEN"])
-        out.mentions = x_api.search_recent(brand, token, limit=limit)
+        out.mentions = x_api.search_recent(brand, token, limit=limit, terms=terms)
         out.notes.append(f"X: {len(out.mentions)} posts")
     elif platform == "news":
-        out.mentions = news.google_news(brand, limit=limit)
+        out.mentions = news.google_news(brand, limit=limit, terms=terms)
         out.notes.append(f"News: {len(out.mentions)} headlines")
     elif platform in ("reddit", "instagram"):
         token = _env("APIFY_TOKEN")
         if not token:
             return Fetched(notes=[f"{platform.title()} skipped: add APIFY_TOKEN"])
-        out.mentions = apify.search(platform, brand, token, limit=limit)
+        out.mentions = apify.search(platform, brand, token, limit=limit, terms=terms)
         out.notes.append(f"{platform.title()}: {len(out.mentions)} items")
     else:
         out.notes.append(f"Unknown platform {platform}")
     return out
 
 
-def search_brand(brand: str, platforms: list[str], limit_per_platform: int = 100) -> Fetched:
+def search_brand(brand: str, platforms: list[str], limit_per_platform: int = 100,
+                 terms: list[str] | None = None) -> Fetched:
+    """terms: what to search for instead of the bare brand name (e.g. "boAt earbuds" when the brand is
+    also an everyday word). Defaults to the brand name."""
     total = Fetched()
     with ThreadPoolExecutor(max_workers=len(platforms) or 1) as pool:
-        futures = {p: pool.submit(_search_one, p, brand, limit_per_platform) for p in platforms}
+        futures = {p: pool.submit(_search_one, p, brand, limit_per_platform, terms) for p in platforms}
         for p, f in futures.items():
             try:
                 r = f.result()
