@@ -209,6 +209,10 @@ if password_ok():
     brand = c1.text_input("Brand", placeholder="e.g. Chaiwala Co.")
     ctx = c2.text_input("About the brand (optional)", placeholder="Category, products, competitors, campaign")
     provider = MODELS[c3.selectbox("Model", list(MODELS))]
+    if provider == "ensemble" and not (secret("GEMINI_API_KEY") or secret("GOOGLE_API_KEY")):
+        st.info("No Gemini key is set, so Claude alone will be used. Add GEMINI_API_KEY in the app's "
+                "Secrets to compare both models.")
+        provider = "claude"
 
     tab_report, tab_search, tab_links, tab_paste, tab_csv = st.tabs(
         ["Brand report", "Search by brand", "Links (any platform)", "Paste comments", "Upload CSV"])
@@ -239,9 +243,9 @@ if password_ok():
                     show_notes(notes)
                     if rep is None:
                         st.error("No mentions found. Check the platform notes above, or add links.")
-                    st.session_state.report = rep
-        if st.session_state.get("report"):
-            show_report(BrandReport.model_validate(st.session_state.report))
+                    st.session_state.brand_report = rep
+        if st.session_state.get("brand_report"):
+            show_report(BrandReport.model_validate(st.session_state.brand_report))
 
     with tab_search:
         with st.form("search"):

@@ -56,6 +56,7 @@ def _fake(pol, score):
 
 
 def test_ensemble_merges_and_flags_disagreement(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
     fakes = {"claude": _fake(Polarity.positive, 0.8), "gemini": _fake(Polarity.negative, -0.4)}
     monkeypatch.setattr(engine, "get_provider", lambda n: fakes[n])
     res = engine.analyze(AnalyzeRequest(brand="b", provider="ensemble",
@@ -66,6 +67,7 @@ def test_ensemble_merges_and_flags_disagreement(monkeypatch):
 
 
 def test_ensemble_falls_back_when_one_provider_fails(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
     def gp(n):
         if n == "gemini":
             raise ProviderError("gemini: set GEMINI_API_KEY")
@@ -82,3 +84,19 @@ def test_batching_covers_every_mention(monkeypatch):
     ms = [Mention(id=str(i), text="t") for i in range(10)]
     res = engine.analyze(AnalyzeRequest(brand="b", provider="claude", mentions=ms))
     assert [m.id for m in res.mentions] == [str(i) for i in range(10)]
+
+
+def test_ensemble_without_gemini_key_uses_claude_only(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    asked = []
+
+    def gp(n):
+        asked.append(n)
+        return _fake(Polarity.positive, 0.7)
+    monkeypatch.setattr(engine, "get_provider", gp)
+    res = engine.analyze(AnalyzeRequest(brand="b", provider="ensemble",
+                                        mentions=[Mention(id="1", text="t")]))
+    assert "gemini" not in asked
+    assert res.provider == "claude" and res.mentions[0].provider == "claude"
+    assert any("Gemini" in e for e in res.errors)
