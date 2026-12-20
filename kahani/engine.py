@@ -84,6 +84,10 @@ def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
     errors: list[str] = []
     scored: list[ScoredMention] = []
 
+    if provider == "ensemble" and not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+        provider = "claude"
+        errors.append("No Gemini key is set (GEMINI_API_KEY), so only Claude was used.")
+
     if provider == "ensemble":
         with ThreadPoolExecutor(max_workers=2) as pool:
             fc = pool.submit(_run_provider, "claude", req.brand, req.brand_context, payload)
@@ -103,7 +107,8 @@ def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
                                         source=m.source, author=m.author, url=m.url, post=m.post,
                                         agreement=agree))
     else:
-        results, errors = _run_provider(provider, req.brand, req.brand_context, payload)
+        results, errs = _run_provider(provider, req.brand, req.brand_context, payload)
+        errors += errs
         for mid, m in by_id.items():
             if mid in results:
                 scored.append(ScoredMention(**results[mid].model_dump(), provider=provider,
